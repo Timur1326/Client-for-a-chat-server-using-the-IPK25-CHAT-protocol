@@ -1,11 +1,44 @@
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <stdio.h>
+#include <unistd.h>
 #include <getopt.h>
+#include <arpa/inet.h>
 #include "main.h"
+#include <string.h>      
+#include <netdb.h>       
+
+#include <sys/select.h>
+
+#define MAX_LINE 128
+
+
+
+void read_line(const char *prompt, char *buffer, size_t size) {
+    printf("%s", prompt);
+    fflush(stdout);
+    if (fgets(buffer, size, stdin) != NULL) {
+        buffer[strcspn(buffer, "\n")] = '\0';
+    }
+}
+
+void send_line(int sockfd, const char *line) {
+    char msg[MAX_LINE];
+    snprintf(msg, sizeof(msg), "%s\r\n", line);
+    send(sockfd, msg, strlen(msg), 0);
+}
+
+int receive_response(int sockfd, char *buffer, size_t size) {
+    ssize_t len = recv(sockfd, buffer, size - 1, 0);
+    if (len > 0) {
+        buffer[len] = '\0';
+        printf("Server reply: %s\n", buffer);
+    }
+    return len;
+}
 
 void print_help() {
-    printf("Usage: ./ipk25chat-client\n");
+    printf("Usage: ./ipk25chat-client -t tcp -s server_ip [-p port]\n");
 }
 
 static struct option long_options[] = {
@@ -15,10 +48,85 @@ static struct option long_options[] = {
     {0, 0, 0, 0}
 };
 
-void parse_arg(int argc, char *argv[], arg_t *arguments) {
 
+void fsm_chat(int sockfd) {
+    fsm_state_t state = STATE_START;
+    char input[MAX_LINE], buffer[MAX_LINE], dname[64] = {0};
+
+    while (state != STATE_BYE) {
+        switch (state) {
+            case STATE_START:
+                read_line("START: ", input, sizeof(input));
+                if (strncmp(input, "AUTH ", 5) == 0) {
+                    send_line(sockfd, input);
+                    state = STATE_AUTH;
+                } else if (strncmp(input, "BYE FROM", 8) == 0) {
+                    send_line(sockfd, input);
+                    receive_response(sockfd, buffer, sizeof(buffer));
+                    state = STATE_BYE;
+                }
+                break;
+
+            case STATE_AUTH:
+                if (receive_response(sockfd, buffer, sizeof(buffer)) > 0) {
+                    if (strstr(buffer, "REPLY OK")) {
+                        state = STATE_OPEN;
+                    } else if (strstr(buffer, "REPLY NOK") || strstr(buffer, "ERR") || strstr(buffer, "BYE")) {
+                        state = STATE_BYE;
+                    } else {
+                        read_line("AUTH again: ", input, sizeof(input));
+                        send_line(sockfd, input);
+                    }
+                }
+                break;
+
+            case STATE_OPEN:
+                read_line("OPEN: ", input, sizeof(input));
+                if (strncmp(input, "BYE FROM", 8) == 0) {
+                    send_line(sockfd, input);
+                    receive_response(sockfd, buffer, sizeof(buffer));
+                    state = STATE_BYE;
+                } else if (strncmp(input, "JOIN ", 5) == 0) {
+                    send_line(sockfd, input);
+                    state = STATE_JOIN;
+                } else {
+                    send_line(sockfd, input);
+                    if (receive_response(sockfd, buffer, sizeof(buffer)) > 0) {
+                        if (strstr(buffer, "ERR") || strstr(buffer, "BYE")) {
+                            state = STATE_BYE;
+                        } else {
+                            state = STATE_OPEN; // stay
+                        }
+                    }
+                }
+                break;
+
+            case STATE_JOIN:
+                if (receive_response(sockfd, buffer, sizeof(buffer)) > 0) {
+                    if (strstr(buffer, "REPLY OK")) {
+                        state = STATE_OPEN;
+                    } else if (strstr(buffer, "ERR") || strstr(buffer, "BYE")) {
+                        state = STATE_BYE;
+                    } else {
+                        state = STATE_OPEN;  // even without REPLY
+                    }
+                }
+                break;
+
+            default:
+                state = STATE_BYE;
+                break;
+        }
+    }
+
+    close(sockfd);
+    printf("Exit.\n");
+}
+
+
+void parse_arg(int argc, char *argv[], arg_t *arguments) {
     arguments->server_ip = NULL;
-    arguments->server_port = 4567;  
+    arguments->server_port = 4567; 
     arguments->protocol = NULL;
 
     int opt;
@@ -42,27 +150,98 @@ void parse_arg(int argc, char *argv[], arg_t *arguments) {
                 break;
             default:
                 print_help();
-                exit(EXIT_FAILURE);
+                exit(1);
         }
     }
 
-    if (!arguments->server_ip || !arguments->protocol) {
-        fprintf(stderr, "Missing required arguments.\n");
+    if (!arguments->server_ip || !arguments->protocol || strcmp(arguments->protocol, "tcp") != 0) {
+        fprintf(stderr, "Missing or invalid arguments.\n");
         print_help();
         exit(1);
     }
 }
 
 
-int main(int argc, char *argv[]) {
+void send_tcp(arg_t arguments) {
+    int sockfd = socket(AF_INET, SOCK_STREAM, 0);
+    if (sockfd < 0) {
+        perror("socket");
+        exit(1);
+    }
 
+    struct sockaddr_in server_addr;
+    memset(&server_addr, 0, sizeof(server_addr));
+    server_addr.sin_family = AF_INET;
+    server_addr.sin_port = htons(arguments.server_port);
+
+    if (inet_pton(AF_INET, arguments.server_ip, &server_addr.sin_addr) <= 0) {
+        fprintf(stderr, "Invalid IP address: %s\n", arguments.server_ip);
+        exit(1);
+    }
+
+    if (connect(sockfd, (struct sockaddr *)&server_addr, sizeof(server_addr)) < 0) {
+        perror("connect");
+        exit(1);
+    }
+
+    printf("Connected to %s:%d via TCP\n", arguments.server_ip, arguments.server_port);
+    fsm_chat(sockfd);
+}
+
+char *resolve_host(const char *host) {
+    static char ipstr[INET6_ADDRSTRLEN];
+
+    struct in_addr addr4;
+
+    // Check if host is already in IPV4 format
+    if (inet_pton(AF_INET, host, &addr4) == 1) {
+        inet_ntop(AF_INET, &addr4, ipstr, sizeof(ipstr));
+        return ipstr;
+    }
+
+    struct addrinfo hints, *res, *p;
+    int status;
+
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;    
+    hints.ai_socktype = SOCK_STREAM; 
+
+    // Get address info    
+    if ((status = getaddrinfo(host, NULL, &hints, &res)) != 0) {
+        fprintf(stderr, "Error getaddrinfo\n");
+        exit(1);
+    }
+    
+    // Loop through results and get IPV4 address
+    for(p = res; p != NULL; p = p->ai_next) {
+        if (p->ai_family == AF_INET) { // IPv4
+            struct sockaddr_in *ipv4 = (struct sockaddr_in *)p->ai_addr;
+            inet_ntop(AF_INET, &(ipv4->sin_addr), ipstr, sizeof(ipstr));
+            break;
+        } 
+    }
+    
+    freeaddrinfo(res);
+    return ipstr;
+}
+
+
+
+
+
+
+int main(int argc, char *argv[]) {
     arg_t arguments;
     parse_arg(argc, argv, &arguments);
 
-    printf("Server IP: %s\n", arguments.server_ip);
-    printf("Port: %d\n", arguments.server_port);
+    arguments.server_ip = resolve_host(arguments.server_ip);
+    printf("Resolved server IP: %s\n", arguments.server_ip);
+    printf("Server port: %d\n", arguments.server_port);
     printf("Protocol: %s\n", arguments.protocol);
 
-    printf("Hello, World!\n");
+    if (strcmp(arguments.protocol, "tcp") == 0) {
+        send_tcp(arguments);
+    }
+
     return 0;
 }

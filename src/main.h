@@ -9,4 +9,15 @@ typedef struct {
     char *protocol;       
 } arg_t;
 
+
+typedef enum {
+    STATE_START,
+    STATE_AUTH,
+    STATE_JOIN,
+    STATE_OPEN,
+    STATE_BYE
+} fsm_state_t;
+
+
+
 #endif
