@@ -18,6 +18,11 @@ typedef enum {
     STATE_BYE
 } fsm_state_t;
 
-
+typedef struct {
+    char *login;
+    char *disp_name;
+    char *password;
+    char *channel;
+} user_t;
 
 #endif

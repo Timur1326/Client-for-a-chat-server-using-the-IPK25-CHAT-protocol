@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -7,11 +8,19 @@
 #include "main.h"
 #include <string.h>      
 #include <netdb.h>       
-
 #include <sys/select.h>
+#include <stdbool.h>
 
-#define MAX_LINE 128
+#define MAX_LINE 512
 
+bool help_flag = false;
+
+static struct option long_options[] = {
+    {"transport", required_argument, 0, 't'},
+    {"server", required_argument, 0, 's'},
+    {"port", required_argument, 0, 'p'},
+    {0, 0, 0, 0}
+};
 
 
 void read_line(const char *prompt, char *buffer, size_t size) {
@@ -29,41 +38,146 @@ void send_line(int sockfd, const char *line) {
 }
 
 int receive_response(int sockfd, char *buffer, size_t size) {
-    ssize_t len = recv(sockfd, buffer, size - 1, 0);
-    if (len > 0) {
-        buffer[len] = '\0';
-        printf("Server reply: %s\n", buffer);
+    size_t total = 0;
+    char ch;
+    while (total < size - 1) {
+        ssize_t bytes = recv(sockfd, &ch, 1, 0);
+        if (bytes <= 0) {
+            return -1; 
+        }
+
+        buffer[total++] = ch;
+
+        if (total >= 2 && buffer[total - 2] == '\r' && buffer[total - 1] == '\n') {
+            break; 
+        }
     }
-    return len;
+
+    buffer[total] = '\0'; 
+    // printf("Server reply: %s", buffer);
+    return (int)total;
 }
 
 void print_help() {
     printf("Usage: ./ipk25chat-client -t tcp -s server_ip [-p port]\n");
 }
 
-static struct option long_options[] = {
-    {"transport", required_argument, 0, 't'},
-    {"server", required_argument, 0, 's'},
-    {"port", required_argument, 0, 'p'},
-    {0, 0, 0, 0}
-};
+void user_help() {
+    printf("Use commands:\n");
+    printf("    /auth {Username} {Secret} {DisplayName}\n");
+    printf("    /join {ChannelID}\n");
+    printf("    /rename {DisplayName}\n");
+    printf("    /bye\n");
+}
+
+void user_free(user_t *user) {
+    free(user->login);
+    free(user->disp_name);
+    free(user->password);
+    free(user->channel);
+}
+
+
+
+
+void convert_input(char *input, user_t *user) {
+    int arg_count = 0;
+
+    for (int i = 0; input[i] != '\0'; ++i) {
+        if (input[i] == ' ') arg_count++;
+    }
+
+    if (strncmp(input, "/auth ", 6) == 0 && arg_count == 3) {
+        char *args = input + 6;
+        char login[128], dname[128], password[128];
+
+        int res = sscanf(args, "%127s %127s %127s", login,password, dname);
+        if (res != 3) {
+            fprintf(stderr, "Error: /auth {Username} {Secret} {DisplayName}\n");
+            input[0] = '\0';
+            return;
+        }
+
+        free(user->login); free(user->disp_name); free(user->password);
+
+        user->login = strdup(login);
+        user->disp_name = strdup(dname);
+        user->password = strdup(password);
+
+        snprintf(input, MAX_LINE, "AUTH %s AS %s USING %s", user->login, user->disp_name, user->password);
+
+    } else if (strncmp(input, "/join ", 6) == 0 && arg_count == 1) {
+        char *args = input + 6;
+        char channel[128];
+
+        int res = sscanf(args, "%127s", channel);
+        if (res != 1) {
+            fprintf(stderr, "Error: /join {ChannelID}\n");
+            input[0] = '\0';
+            return;
+        }
+
+        free(user->channel);
+        user->channel = strdup(channel);
+
+        snprintf(input, MAX_LINE, "JOIN %s AS %s", user->channel, user->disp_name);
+
+    } else if (strncmp(input, "/rename ", 8) == 0 && arg_count == 1) {
+        char *args = input + 8;
+        char newname[128];
+
+        int res = sscanf(args, "%127s", newname);
+        if (res != 1) {
+            fprintf(stderr, "Error: /rename {DisplayName}\n");
+            input[0] = '\0';
+            return;
+        }
+
+        free(user->disp_name);
+        user->disp_name = strdup(newname);
+
+    } else if (strncmp(input, "/help", 5) == 0 && arg_count == 0) {
+        help_flag = true;
+        user_help();
+        input[0] = '\0';
+
+    } else if (strncmp(input, "/bye", 4) == 0 && arg_count == 0) {
+        snprintf(input, MAX_LINE, "BYE FROM %s", user->disp_name);
+        user_free(user);
+    } 
+    else {
+        char newinput[128];
+
+        sscanf(input, "%[^\n]", newinput);
+
+        snprintf(input, MAX_LINE, "MSG FROM %s IS %s", user->disp_name, newinput);
+    }
+}
 
 
 void fsm_chat(int sockfd) {
     fsm_state_t state = STATE_START;
-    char input[MAX_LINE], buffer[MAX_LINE], dname[64] = {0};
+    char input[MAX_LINE], buffer[MAX_LINE] = {0};
 
     while (state != STATE_BYE) {
         switch (state) {
             case STATE_START:
-                read_line("START: ", input, sizeof(input));
+                // read_line("START: ", input, sizeof(input));
+                read_line("", input, sizeof(input));
+                
+                user_t user = {0};
+                convert_input(input, &user);
+                // printf("Input: %s\n", input);
                 if (strncmp(input, "AUTH ", 5) == 0) {
+                    // printf("Input: %s\n", input);
                     send_line(sockfd, input);
                     state = STATE_AUTH;
                 } else if (strncmp(input, "BYE FROM", 8) == 0) {
                     send_line(sockfd, input);
                     receive_response(sockfd, buffer, sizeof(buffer));
                     state = STATE_BYE;
+                }  else if (help_flag) {
+                    state = STATE_START;
                 }
                 break;
 
@@ -75,13 +189,18 @@ void fsm_chat(int sockfd) {
                         state = STATE_BYE;
                     } else {
                         read_line("AUTH again: ", input, sizeof(input));
+                        convert_input(input , &user);
+
                         send_line(sockfd, input);
                     }
                 }
                 break;
 
             case STATE_OPEN:
-                read_line("OPEN: ", input, sizeof(input));
+                // read_line("OPEN: ", input, sizeof(input));
+                read_line("", input, sizeof(input));
+                convert_input(input , &user);
+                printf("Input: %s\n", input);
                 if (strncmp(input, "BYE FROM", 8) == 0) {
                     send_line(sockfd, input);
                     receive_response(sockfd, buffer, sizeof(buffer));
@@ -184,7 +303,7 @@ void send_tcp(arg_t arguments) {
         exit(1);
     }
 
-    printf("Connected to %s:%d via TCP\n", arguments.server_ip, arguments.server_port);
+    // printf("Connected to %s:%d via TCP\n", arguments.server_ip, arguments.server_port);
     fsm_chat(sockfd);
 }
 
@@ -235,9 +354,9 @@ int main(int argc, char *argv[]) {
     parse_arg(argc, argv, &arguments);
 
     arguments.server_ip = resolve_host(arguments.server_ip);
-    printf("Resolved server IP: %s\n", arguments.server_ip);
-    printf("Server port: %d\n", arguments.server_port);
-    printf("Protocol: %s\n", arguments.protocol);
+    // printf("Resolved server IP: %s\n", arguments.server_ip);
+    // printf("Server port: %d\n", arguments.server_port);
+    // printf("Protocol: %s\n", arguments.protocol);
 
     if (strcmp(arguments.protocol, "tcp") == 0) {
         send_tcp(arguments);
