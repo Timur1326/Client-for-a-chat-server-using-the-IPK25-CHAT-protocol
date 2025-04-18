@@ -14,6 +14,7 @@
 #define MAX_LINE 512
 
 bool help_flag = false;
+bool is_authenticated = false;
 
 static struct option long_options[] = {
     {"transport", required_argument, 0, 't'},
@@ -23,18 +24,21 @@ static struct option long_options[] = {
 };
 
 
+
 void read_line(const char *prompt, char *buffer, size_t size) {
     printf("%s", prompt);
-    fflush(stdout);
     if (fgets(buffer, size, stdin) != NULL) {
         buffer[strcspn(buffer, "\n")] = '\0';
+    } else {
+        snprintf(buffer, size, "/bye");
     }
 }
 
+
 void send_line(int sockfd, const char *line) {
-    char msg[MAX_LINE];
-    snprintf(msg, sizeof(msg), "%s\r\n", line);
-    send(sockfd, msg, strlen(msg), 0);
+    char message[MAX_LINE];
+    snprintf(message, sizeof(message), "%s\r\n", line);
+    send(sockfd, message, strlen(message), 0);
 }
 
 int receive_response(int sockfd, char *buffer, size_t size) {
@@ -82,61 +86,79 @@ void user_free(user_t *user) {
 
 void convert_input(char *input, user_t *user) {
     int arg_count = 0;
-
+    
+    if (!is_authenticated) {
+        if (strncmp(input, "/auth ", 6) != 0 && strncmp(input, "/help", 5) != 0) {
+            fprintf(stdout, "ERROR: You must authenticate first.\n");
+            input[0] = '\0'; 
+            return;
+        }
+    }
     for (int i = 0; input[i] != '\0'; ++i) {
         if (input[i] == ' ') arg_count++;
     }
 
+    if (is_authenticated && strncmp(input, "/auth ", 6) == 0) {
+        fprintf(stdout, "ERROR: Already authenticated. Cannot /auth again.\n");
+        input[0] = '\0';
+        return;
+    }
+
     if (strncmp(input, "/auth ", 6) == 0 && arg_count == 3) {
         char *args = input + 6;
-        char login[128], dname[128], password[128];
-
-        int res = sscanf(args, "%127s %127s %127s", login,password, dname);
-        if (res != 3) {
+        char *login = strtok(args, " ");
+        char *password = strtok(NULL, " ");
+        char *dispname = strtok(NULL, " ");
+    
+        if (!login || !password || !dispname) {
             fprintf(stderr, "Error: /auth {Username} {Secret} {DisplayName}\n");
             input[0] = '\0';
             return;
         }
-
-        free(user->login); free(user->disp_name); free(user->password);
-
+    
+        free(user->login);
+        free(user->password);
+        free(user->disp_name);
+    
         user->login = strdup(login);
-        user->disp_name = strdup(dname);
         user->password = strdup(password);
-
+        user->disp_name = strdup(dispname);
+    
         snprintf(input, MAX_LINE, "AUTH %s AS %s USING %s", user->login, user->disp_name, user->password);
-
-    } else if (strncmp(input, "/join ", 6) == 0 && arg_count == 1) {
+    } 
+    else if (strncmp(input, "/join ", 6) == 0 && arg_count == 1) {
         char *args = input + 6;
-        char channel[128];
-
-        int res = sscanf(args, "%127s", channel);
-        if (res != 1) {
+        while (*args == ' ') args++; 
+    
+        if (*args == '\0') {
             fprintf(stderr, "Error: /join {ChannelID}\n");
             input[0] = '\0';
             return;
         }
-
+    
         free(user->channel);
-        user->channel = strdup(channel);
-
+        user->channel = strdup(args);
+    
         snprintf(input, MAX_LINE, "JOIN %s AS %s", user->channel, user->disp_name);
-
-    } else if (strncmp(input, "/rename ", 8) == 0 && arg_count == 1) {
+    }
+    else if (strncmp(input, "/rename ", 8) == 0 && arg_count == 1) {
         char *args = input + 8;
-        char newname[128];
-
-        int res = sscanf(args, "%127s", newname);
-        if (res != 1) {
+        while (*args == ' ') args++; 
+    
+        if (*args == '\0') {
             fprintf(stderr, "Error: /rename {DisplayName}\n");
             input[0] = '\0';
             return;
         }
-
+    
         free(user->disp_name);
-        user->disp_name = strdup(newname);
-
-    } else if (strncmp(input, "/help", 5) == 0 && arg_count == 0) {
+        user->disp_name = strdup(args);
+    
+        input[0] = '\0'; 
+        return;
+    }
+    else if (strncmp(input, "/help", 5) == 0 && arg_count == 0) {
+        printf("Help:\n");
         help_flag = true;
         user_help();
         input[0] = '\0';
@@ -146,100 +168,206 @@ void convert_input(char *input, user_t *user) {
         user_free(user);
     } 
     else {
-        char newinput[128];
-
-        sscanf(input, "%[^\n]", newinput);
-
-        snprintf(input, MAX_LINE, "MSG FROM %s IS %s", user->disp_name, newinput);
+        while (*input == ' ') input++; 
+    
+        if (*input == '\0') {
+            input[0] = '\0';  
+            return;
+        }
+    
+        char message[MAX_LINE];
+        snprintf(message, sizeof(message), "MSG FROM %s IS %s", user->disp_name, input);
+        strncpy(input, message, MAX_LINE - 1);
+        input[MAX_LINE - 1] = '\0';
     }
 }
 
+fsm_state_t tcp_start_state(int sockfd , char *input, char *buffer) {
+    
+    if (help_flag) {
+        help_flag = false;
+        return STATE_START;
+    }
+
+    // printf("Input: %s\n", input);
+    if (strncmp(input, "AUTH ", 5) == 0) {
+        // printf("Input: %s\n", input);
+        send_line(sockfd, input);
+        return STATE_AUTH;
+    } else if (strncmp(input, "BYE FROM", 8) == 0) {
+        send_line(sockfd, input);
+        receive_response(sockfd, buffer, sizeof(buffer));
+        return STATE_BYE;
+    }  
+    return STATE_START;
+}
+
+fsm_state_t tcp_auth_state(int sockfd, char *input, char *buffer, user_t user) {
+    fd_set readfds;
+    FD_ZERO(&readfds);
+    FD_SET(STDIN_FILENO, &readfds);
+    FD_SET(sockfd, &readfds);
+    int maxfd = (sockfd > STDIN_FILENO) ? sockfd : STDIN_FILENO;
+
+    if (select(maxfd + 1, &readfds, NULL, NULL, NULL) > 0) {
+        if (FD_ISSET(STDIN_FILENO, &readfds)) {
+            read_line("", input, MAX_LINE);
+            convert_input(input, &user);
+            if (input[0] != '\0') {
+                send_line(sockfd, input);
+            }
+            return STATE_AUTH;
+        }
+
+        if (FD_ISSET(sockfd, &readfds)) {
+            if (receive_response(sockfd, buffer, MAX_LINE) <= 0)
+                return STATE_BYE;
+
+            if (strstr(buffer, "BYE")) {
+                return STATE_BYE;
+            }
+
+            if (help_flag) {
+                help_flag = false;
+                return STATE_AUTH;
+            }
+
+            if (strstr(buffer, "REPLY OK")) {
+                is_authenticated = true;
+                char message[256];
+                sscanf(buffer, "REPLY OK IS %[^\r\n]", message);
+                printf("Action Success: %s\n", message);
+                return STATE_OPEN;
+            } else if (strstr(buffer, "REPLY NOK")) {
+                char message[256];
+                sscanf(buffer, "REPLY NOK IS %[^\r\n]", message);
+                printf("Action Failure: %s\n", message);
+                return STATE_AUTH;
+            } else if (strncmp(buffer, "ERR FROM ", 9) == 0) {
+                char from[128], message[256];
+                if (sscanf(buffer, "ERR FROM %127s IS %[^\r\n]", from, message) == 2) {
+                    printf("ERROR FROM %s: %s\n", from, message);
+                }
+                return STATE_AUTH;
+            }
+        }
+    }
+
+    return STATE_AUTH;
+}
+
+fsm_state_t tcp_open_state( int sockfd, char *input, char *buffer , user_t user) {
+    fd_set readfds;
+    FD_ZERO(&readfds);
+    FD_SET(STDIN_FILENO, &readfds);
+    FD_SET(sockfd, &readfds);
+    int maxfd = (sockfd > STDIN_FILENO) ? sockfd : STDIN_FILENO;
+    if (select(maxfd + 1, &readfds, NULL, NULL, NULL) > 0) {
+        if (FD_ISSET(STDIN_FILENO, &readfds)) {
+            read_line("", input, MAX_LINE);
+            convert_input(input, &user);
+
+            if (help_flag || input[0] == '\0') {
+                help_flag = false;
+                return STATE_OPEN;
+            }
+            if (strncmp(input, "BYE ", 4) == 0) {
+                send_line(sockfd, input);
+                receive_response(sockfd, buffer, MAX_LINE);
+                return STATE_BYE;
+            } else if (strncmp(input, "JOIN ", 5) == 0) {
+                send_line(sockfd, input);
+                return STATE_JOIN;
+            } else {
+                send_line(sockfd, input);
+            }
+        }
+        if (FD_ISSET(sockfd, &readfds)) {
+            if (receive_response(sockfd, buffer, MAX_LINE) > 0) {
+                if (strncmp(buffer, "ERR FROM ", 9) == 0) {
+                    char from[128], message[256];
+                    if (sscanf(buffer, "ERR FROM %127s IS %[^\n]", from, message) == 2) {
+                        printf("ERROR FROM %s: %s\n", from, message);
+                    }
+                    return STATE_OPEN;
+                } else if (strstr(buffer, "BYE")) {
+                    return STATE_BYE;
+                } else if (strncmp(buffer, "MSG FROM ", 9) == 0) {
+                    char sender[128], message[256];
+                    if (sscanf(buffer, "MSG FROM %127s IS %[^\n]", sender, message) == 2) {
+                        printf("%s: %s\n", sender, message);
+                    } else {
+                        printf("%s", buffer);
+                    }
+                } 
+                else {
+                    printf("%s", buffer);
+                }
+            }
+        }
+    }
+    return STATE_OPEN;
+}
+
+fsm_state_t tcp_join_state(char *buffer) {
+        if (strstr(buffer, "REPLY OK")) {
+            char message[256];
+            sscanf(buffer, "REPLY OK IS %[^\r\n]", message);
+            printf("Action Success: %s\n", message);
+            return STATE_OPEN;
+        } else if (strstr(buffer, "REPLY NOK")) {
+            char message[256];
+            sscanf(buffer, "REPLY NOK IS %[^\r\n]", message);
+            printf("Action Failure: %s\n", message);
+            return STATE_BYE;
+        } else if (strstr(buffer, "ERR") || strstr(buffer, "BYE")) {
+            return STATE_BYE;
+        } else {
+            return STATE_OPEN;
+        }
+    
+    return STATE_OPEN;
+}
+   
 
 void fsm_chat(int sockfd) {
     fsm_state_t state = STATE_START;
     char input[MAX_LINE], buffer[MAX_LINE] = {0};
+    static user_t user = {0};
 
     while (state != STATE_BYE) {
         switch (state) {
-            case STATE_START:
-                // read_line("START: ", input, sizeof(input));
+            case STATE_START: {
+
                 read_line("", input, sizeof(input));
-                
-                user_t user = {0};
                 convert_input(input, &user);
-                // printf("Input: %s\n", input);
-                if (strncmp(input, "AUTH ", 5) == 0) {
-                    // printf("Input: %s\n", input);
-                    send_line(sockfd, input);
-                    state = STATE_AUTH;
-                } else if (strncmp(input, "BYE FROM", 8) == 0) {
-                    send_line(sockfd, input);
-                    receive_response(sockfd, buffer, sizeof(buffer));
-                    state = STATE_BYE;
-                }  else if (help_flag) {
-                    state = STATE_START;
-                }
-                break;
 
-            case STATE_AUTH:
+                state = tcp_start_state(sockfd, input, buffer);
+                
+                break;
+            }
+            case STATE_AUTH: {
+                state = tcp_auth_state(sockfd, input, buffer , user);
+                break;
+            }
+            case STATE_OPEN: {
+                state = tcp_open_state( sockfd, input, buffer , user);
+                break;
+            }
+            case STATE_JOIN: {
                 if (receive_response(sockfd, buffer, sizeof(buffer)) > 0) {
-                    if (strstr(buffer, "REPLY OK")) {
-                        state = STATE_OPEN;
-                    } else if (strstr(buffer, "REPLY NOK") || strstr(buffer, "ERR") || strstr(buffer, "BYE")) {
-                        state = STATE_BYE;
-                    } else {
-                        read_line("AUTH again: ", input, sizeof(input));
-                        convert_input(input , &user);
-
-                        send_line(sockfd, input);
-                    }
+                    state = tcp_join_state(buffer);
                 }
                 break;
-
-            case STATE_OPEN:
-                // read_line("OPEN: ", input, sizeof(input));
-                read_line("", input, sizeof(input));
-                convert_input(input , &user);
-                printf("Input: %s\n", input);
-                if (strncmp(input, "BYE FROM", 8) == 0) {
-                    send_line(sockfd, input);
-                    receive_response(sockfd, buffer, sizeof(buffer));
-                    state = STATE_BYE;
-                } else if (strncmp(input, "JOIN ", 5) == 0) {
-                    send_line(sockfd, input);
-                    state = STATE_JOIN;
-                } else {
-                    send_line(sockfd, input);
-                    if (receive_response(sockfd, buffer, sizeof(buffer)) > 0) {
-                        if (strstr(buffer, "ERR") || strstr(buffer, "BYE")) {
-                            state = STATE_BYE;
-                        } else {
-                            state = STATE_OPEN; // stay
-                        }
-                    }
-                }
-                break;
-
-            case STATE_JOIN:
-                if (receive_response(sockfd, buffer, sizeof(buffer)) > 0) {
-                    if (strstr(buffer, "REPLY OK")) {
-                        state = STATE_OPEN;
-                    } else if (strstr(buffer, "ERR") || strstr(buffer, "BYE")) {
-                        state = STATE_BYE;
-                    } else {
-                        state = STATE_OPEN;  // even without REPLY
-                    }
-                }
-                break;
-
+            }
             default:
                 state = STATE_BYE;
+                close(sockfd);
+                printf("Exit.\n");
+                
                 break;
         }
     }
-
-    close(sockfd);
-    printf("Exit.\n");
 }
 
 
