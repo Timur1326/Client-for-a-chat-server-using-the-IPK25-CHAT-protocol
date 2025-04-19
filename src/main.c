@@ -5,16 +5,56 @@
 #include <unistd.h>
 #include <getopt.h>
 #include <arpa/inet.h>
-#include "main.h"
 #include <string.h>      
 #include <netdb.h>       
 #include <sys/select.h>
 #include <stdbool.h>
+#include <signal.h>
+#include "main.h"
 
 #define MAX_LINE 512
 
+int global_sockfd = -1;
+user_t *global_user_ptr = NULL;
 bool help_flag = false;
 bool is_authenticated = false;
+
+
+
+void handle_sigint() {
+    if (global_sockfd == -1 || global_user_ptr == NULL) {
+        exit(0);
+    }
+
+    char bye_msg[MAX_LINE];
+    snprintf(bye_msg, sizeof(bye_msg), "BYE FROM %s\r\n", global_user_ptr->disp_name);
+
+    send(global_sockfd, bye_msg, strlen(bye_msg), 0);
+    shutdown(global_sockfd, SHUT_WR);  
+
+    char buffer[128];
+    recv(global_sockfd, buffer, sizeof(buffer), 0);
+    close(global_sockfd);
+
+    exit(0);
+}
+
+void print_server_error(const char *buffer) {
+    if (strncmp(buffer, "ERR FROM ", 9) == 0) {
+        char from[128], message[256];
+        if (sscanf(buffer, "ERR FROM %127s IS %[^\r\n]", from, message) == 2) {
+            printf("ERROR FROM %s: %s\n", from, message);
+        } else {
+            printf("%s\n", buffer); 
+        }
+    } else if (strncmp(buffer, "REPLY NOK IS ", 13) == 0) {
+        const char *msg = buffer + 13;
+        printf("Action Failure: %s\n", msg);
+    } else if (strstr(buffer, "REPLY NOK") != NULL) {
+        printf("Action Failure: NOK\n");
+    }
+}
+
 
 static struct option long_options[] = {
     {"transport", required_argument, 0, 't'},
@@ -22,8 +62,6 @@ static struct option long_options[] = {
     {"port", required_argument, 0, 'p'},
     {0, 0, 0, 0}
 };
-
-
 
 void read_line(const char *prompt, char *buffer, size_t size) {
     printf("%s", prompt);
@@ -33,7 +71,6 @@ void read_line(const char *prompt, char *buffer, size_t size) {
         snprintf(buffer, size, "/bye");
     }
 }
-
 
 void send_line(int sockfd, const char *line) {
     char message[MAX_LINE];
@@ -80,8 +117,6 @@ void user_free(user_t *user) {
     free(user->password);
     free(user->channel);
 }
-
-
 
 
 void convert_input(char *input, user_t *user) {
@@ -182,16 +217,13 @@ void convert_input(char *input, user_t *user) {
     }
 }
 
-fsm_state_t tcp_start_state(int sockfd , char *input, char *buffer) {
-    
+fsm_state_t tcp_start_state(int sockfd , char *input, char *buffer) {    
     if (help_flag) {
         help_flag = false;
         return STATE_START;
     }
-
-    // printf("Input: %s\n", input);
     if (strncmp(input, "AUTH ", 5) == 0) {
-        // printf("Input: %s\n", input);
+        
         send_line(sockfd, input);
         return STATE_AUTH;
     } else if (strncmp(input, "BYE FROM", 8) == 0) {
@@ -237,31 +269,31 @@ fsm_state_t tcp_auth_state(int sockfd, char *input, char *buffer, user_t user) {
                 char message[256];
                 sscanf(buffer, "REPLY OK IS %[^\r\n]", message);
                 printf("Action Success: %s\n", message);
+
+                free(user.disp_name);
+                user.disp_name = strdup("c");
                 return STATE_OPEN;
-            } else if (strstr(buffer, "REPLY NOK")) {
-                char message[256];
-                sscanf(buffer, "REPLY NOK IS %[^\r\n]", message);
-                printf("Action Failure: %s\n", message);
+            } 
+            else if (strstr(buffer, "REPLY NOK")) {
+                print_server_error(buffer);
                 return STATE_AUTH;
-            } else if (strncmp(buffer, "ERR FROM ", 9) == 0) {
-                char from[128], message[256];
-                if (sscanf(buffer, "ERR FROM %127s IS %[^\r\n]", from, message) == 2) {
-                    printf("ERROR FROM %s: %s\n", from, message);
-                }
+            }
+            else if (strncmp(buffer, "ERR FROM ", 9) == 0) {
+                print_server_error(buffer);
                 return STATE_AUTH;
             }
         }
     }
-
     return STATE_AUTH;
 }
 
-fsm_state_t tcp_open_state( int sockfd, char *input, char *buffer , user_t user) {
+fsm_state_t tcp_open_state(int sockfd, char *input, char *buffer, user_t user) {
     fd_set readfds;
     FD_ZERO(&readfds);
     FD_SET(STDIN_FILENO, &readfds);
     FD_SET(sockfd, &readfds);
     int maxfd = (sockfd > STDIN_FILENO) ? sockfd : STDIN_FILENO;
+
     if (select(maxfd + 1, &readfds, NULL, NULL, NULL) > 0) {
         if (FD_ISSET(STDIN_FILENO, &readfds)) {
             read_line("", input, MAX_LINE);
@@ -271,6 +303,7 @@ fsm_state_t tcp_open_state( int sockfd, char *input, char *buffer , user_t user)
                 help_flag = false;
                 return STATE_OPEN;
             }
+
             if (strncmp(input, "BYE ", 4) == 0) {
                 send_line(sockfd, input);
                 receive_response(sockfd, buffer, MAX_LINE);
@@ -282,13 +315,11 @@ fsm_state_t tcp_open_state( int sockfd, char *input, char *buffer , user_t user)
                 send_line(sockfd, input);
             }
         }
+
         if (FD_ISSET(sockfd, &readfds)) {
             if (receive_response(sockfd, buffer, MAX_LINE) > 0) {
-                if (strncmp(buffer, "ERR FROM ", 9) == 0) {
-                    char from[128], message[256];
-                    if (sscanf(buffer, "ERR FROM %127s IS %[^\n]", from, message) == 2) {
-                        printf("ERROR FROM %s: %s\n", from, message);
-                    }
+                if (strncmp(buffer, "ERR FROM ", 9) == 0 || strstr(buffer, "REPLY NOK")) {
+                    print_server_error(buffer);
                     return STATE_OPEN;
                 } else if (strstr(buffer, "BYE")) {
                     return STATE_BYE;
@@ -299,59 +330,57 @@ fsm_state_t tcp_open_state( int sockfd, char *input, char *buffer , user_t user)
                     } else {
                         printf("%s", buffer);
                     }
-                } 
-                else {
+                } else {
                     printf("%s", buffer);
                 }
             }
         }
     }
+
     return STATE_OPEN;
 }
 
 fsm_state_t tcp_join_state(char *buffer) {
-        if (strstr(buffer, "REPLY OK")) {
-            char message[256];
-            sscanf(buffer, "REPLY OK IS %[^\r\n]", message);
+    if (strstr(buffer, "REPLY OK")) {
+        char message[256];
+        if (sscanf(buffer, "REPLY OK IS %[^\r\n]", message) == 1)
             printf("Action Success: %s\n", message);
-            return STATE_OPEN;
-        } else if (strstr(buffer, "REPLY NOK")) {
-            char message[256];
-            sscanf(buffer, "REPLY NOK IS %[^\r\n]", message);
-            printf("Action Failure: %s\n", message);
-            return STATE_BYE;
-        } else if (strstr(buffer, "ERR") || strstr(buffer, "BYE")) {
-            return STATE_BYE;
-        } else {
-            return STATE_OPEN;
-        }
-    
+        else
+            printf("Action Success: OK\n");
+        return STATE_OPEN;
+    } else if (strstr(buffer, "REPLY NOK") || strncmp(buffer, "ERR FROM ", 9) == 0) {
+        print_server_error(buffer);
+        return STATE_BYE;
+    } else if (strstr(buffer, "BYE")) {
+        return STATE_BYE;
+    }
+
     return STATE_OPEN;
 }
    
 
-void fsm_chat(int sockfd) {
+void fsm_chat(int sockfd ) {
     fsm_state_t state = STATE_START;
     char input[MAX_LINE], buffer[MAX_LINE] = {0};
     static user_t user = {0};
+    global_sockfd = sockfd;
+    global_user_ptr = &user;
 
     while (state != STATE_BYE) {
         switch (state) {
             case STATE_START: {
-
                 read_line("", input, sizeof(input));
                 convert_input(input, &user);
-
                 state = tcp_start_state(sockfd, input, buffer);
-                
+
                 break;
             }
             case STATE_AUTH: {
-                state = tcp_auth_state(sockfd, input, buffer , user);
+                state = tcp_auth_state(sockfd, input, buffer, user);
                 break;
             }
             case STATE_OPEN: {
-                state = tcp_open_state( sockfd, input, buffer , user);
+                state = tcp_open_state(sockfd, input, buffer, user);
                 break;
             }
             case STATE_JOIN: {
@@ -362,9 +391,7 @@ void fsm_chat(int sockfd) {
             }
             default:
                 state = STATE_BYE;
-                close(sockfd);
-                printf("Exit.\n");
-                
+                close(sockfd); 
                 break;
         }
     }
@@ -400,8 +427,8 @@ void parse_arg(int argc, char *argv[], arg_t *arguments) {
                 exit(1);
         }
     }
-
-    if (!arguments->server_ip || !arguments->protocol || strcmp(arguments->protocol, "tcp") != 0) {
+    if (!arguments->server_ip || !arguments->protocol || 
+        (strcmp(arguments->protocol, "tcp") != 0 && strcmp(arguments->protocol, "udp") != 0)) {
         fprintf(stderr, "Missing or invalid arguments.\n");
         print_help();
         exit(1);
@@ -422,7 +449,7 @@ void send_tcp(arg_t arguments) {
     server_addr.sin_port = htons(arguments.server_port);
 
     if (inet_pton(AF_INET, arguments.server_ip, &server_addr.sin_addr) <= 0) {
-        fprintf(stderr, "Invalid IP address: %s\n", arguments.server_ip);
+        fprintf(stderr, "Invalid IP address");
         exit(1);
     }
 
@@ -431,8 +458,7 @@ void send_tcp(arg_t arguments) {
         exit(1);
     }
 
-    // printf("Connected to %s:%d via TCP\n", arguments.server_ip, arguments.server_port);
-    fsm_chat(sockfd);
+    fsm_chat(sockfd);  
 }
 
 char *resolve_host(const char *host) {
@@ -474,12 +500,11 @@ char *resolve_host(const char *host) {
 
 
 
-
-
-
 int main(int argc, char *argv[]) {
     arg_t arguments;
     parse_arg(argc, argv, &arguments);
+
+    signal(SIGINT, handle_sigint);
 
     arguments.server_ip = resolve_host(arguments.server_ip);
     // printf("Resolved server IP: %s\n", arguments.server_ip);
@@ -488,7 +513,8 @@ int main(int argc, char *argv[]) {
 
     if (strcmp(arguments.protocol, "tcp") == 0) {
         send_tcp(arguments);
-    }
-
+    } 
+   
+    
     return 0;
 }
