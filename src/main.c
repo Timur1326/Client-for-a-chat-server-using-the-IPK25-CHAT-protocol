@@ -11,17 +11,30 @@
 #include <stdbool.h>
 #include <signal.h>
 #include "main.h"
-
 #define MAX_LINE 512
 
+// global socket file descriptor
 int global_sockfd = -1;
+// global user pointer
 user_t *global_user_ptr = NULL;
+// help flag to indicate if help is requested
 bool help_flag = false;
+// global flag to indicate if the user is authenticated
 bool is_authenticated = false;
 
+static struct option long_options[] = {
+    {"transport", required_argument, 0, 't'},
+    {"server", required_argument, 0, 's'},
+    {"port", required_argument, 0, 'p'},
+    {0, 0, 0, 0}
+};
 
 
-void handle_sigint() {
+/**
+ * @brief  Signal handler for SIGINT (Ctrl+C).
+ *        Sends a BYE message to the server and closes the socket.
+ */
+void handler(){
     if (global_sockfd == -1 || global_user_ptr == NULL) {
         exit(0);
     }
@@ -39,6 +52,10 @@ void handle_sigint() {
     exit(0);
 }
 
+/**
+ * @brief  Prints server error messages.
+ * @param  buffer: The buffer containing the server response.
+ */
 void print_server_error(const char *buffer) {
     if (strncmp(buffer, "ERR FROM ", 9) == 0) {
         char from[128], message[256];
@@ -56,13 +73,13 @@ void print_server_error(const char *buffer) {
 }
 
 
-static struct option long_options[] = {
-    {"transport", required_argument, 0, 't'},
-    {"server", required_argument, 0, 's'},
-    {"port", required_argument, 0, 'p'},
-    {0, 0, 0, 0}
-};
 
+/**
+ * @brief  Reads a line from stdin with a prompt.
+ * @param  prompt: The prompt to display.
+ * @param  buffer: The buffer to store the input.
+ * @param  size: The size of the buffer.
+ */
 void read_line(const char *prompt, char *buffer, size_t size) {
     printf("%s", prompt);
     if (fgets(buffer, size, stdin) != NULL) {
@@ -72,12 +89,24 @@ void read_line(const char *prompt, char *buffer, size_t size) {
     }
 }
 
+/**
+ * @brief  Sends a line to the server.
+ * @param  sockfd: The socket file descriptor.
+ * @param  line: The line to send.
+ */
 void send_line(int sockfd, const char *line) {
     char message[MAX_LINE];
     snprintf(message, sizeof(message), "%s\r\n", line);
     send(sockfd, message, strlen(message), 0);
 }
 
+/**
+ * @brief  Receives a response from the server.
+ * @param  sockfd: The socket file descriptor.
+ * @param  buffer: The buffer to store the response.
+ * @param  size: The size of the buffer.
+ * @return The number of bytes received, or -1 on error.
+ */
 int receive_response(int sockfd, char *buffer, size_t size) {
     size_t total = 0;
     char ch;
@@ -86,23 +115,28 @@ int receive_response(int sockfd, char *buffer, size_t size) {
         if (bytes <= 0) {
             return -1; 
         }
-
         buffer[total++] = ch;
 
         if (total >= 2 && buffer[total - 2] == '\r' && buffer[total - 1] == '\n') {
             break; 
         }
     }
-
     buffer[total] = '\0'; 
     // printf("Server reply: %s", buffer);
     return (int)total;
 }
 
+/**
+ * @brief  Prints the help message.
+ */
 void print_help() {
     printf("Usage: ./ipk25chat-client -t tcp -s server_ip [-p port]\n");
 }
 
+
+/**
+ * @brief  Displays user help information.
+ */
 void user_help() {
     printf("Use commands:\n");
     printf("    /auth {Username} {Secret} {DisplayName}\n");
@@ -111,6 +145,10 @@ void user_help() {
     printf("    /bye\n");
 }
 
+/**
+ * @brief  Frees the user structure.
+ * @param  user: The user structure to free.
+ */
 void user_free(user_t *user) {
     free(user->login);
     free(user->disp_name);
@@ -119,9 +157,15 @@ void user_free(user_t *user) {
 }
 
 
+/**
+ * @brief  Converts user input into a command for the server.
+ * @param  input: The user input.
+ * @param  user: The user structure.
+ */
 void convert_input(char *input, user_t *user) {
     int arg_count = 0;
     
+    // Check if the user is authenticated
     if (!is_authenticated) {
         if (strncmp(input, "/auth ", 6) != 0 && strncmp(input, "/help", 5) != 0) {
             fprintf(stdout, "ERROR: You must authenticate first.\n");
@@ -129,6 +173,7 @@ void convert_input(char *input, user_t *user) {
             return;
         }
     }
+
     for (int i = 0; input[i] != '\0'; ++i) {
         if (input[i] == ' ') arg_count++;
     }
@@ -139,6 +184,7 @@ void convert_input(char *input, user_t *user) {
         return;
     }
 
+    // Authenticate the user
     if (strncmp(input, "/auth ", 6) == 0 && arg_count == 3) {
         char *args = input + 6;
         char *login = strtok(args, " ");
@@ -161,6 +207,7 @@ void convert_input(char *input, user_t *user) {
     
         snprintf(input, MAX_LINE, "AUTH %s AS %s USING %s", user->login, user->disp_name, user->password);
     } 
+    // Join a channel
     else if (strncmp(input, "/join ", 6) == 0 && arg_count == 1) {
         char *args = input + 6;
         while (*args == ' ') args++; 
@@ -176,6 +223,7 @@ void convert_input(char *input, user_t *user) {
     
         snprintf(input, MAX_LINE, "JOIN %s AS %s", user->channel, user->disp_name);
     }
+    // Rename the display name
     else if (strncmp(input, "/rename ", 8) == 0 && arg_count == 1) {
         char *args = input + 8;
         while (*args == ' ') args++; 
@@ -192,13 +240,16 @@ void convert_input(char *input, user_t *user) {
         input[0] = '\0'; 
         return;
     }
+    // Help command
     else if (strncmp(input, "/help", 5) == 0 && arg_count == 0) {
         printf("Help:\n");
         help_flag = true;
         user_help();
         input[0] = '\0';
 
-    } else if (strncmp(input, "/bye", 4) == 0 && arg_count == 0) {
+    }
+    // Bye command 
+    else if (strncmp(input, "/bye", 4) == 0 && arg_count == 0) {
         snprintf(input, MAX_LINE, "BYE FROM %s", user->disp_name);
         user_free(user);
     } 
@@ -217,13 +268,21 @@ void convert_input(char *input, user_t *user) {
     }
 }
 
+/**
+ * @brief  Start state of the TCP client.
+ * @param  sockfd: The socket file descriptor.
+ * @param  input: The user input.
+ * @param  buffer: The buffer to store the server response.
+ * @return The next state of the state machine.
+ */
 fsm_state_t tcp_start_state(int sockfd , char *input, char *buffer) {    
+
+    // Check help flag
     if (help_flag) {
         help_flag = false;
         return STATE_START;
     }
     if (strncmp(input, "AUTH ", 5) == 0) {
-        
         send_line(sockfd, input);
         return STATE_AUTH;
     } else if (strncmp(input, "BYE FROM", 8) == 0) {
@@ -234,12 +293,21 @@ fsm_state_t tcp_start_state(int sockfd , char *input, char *buffer) {
     return STATE_START;
 }
 
+/**
+ * @brief  Auth state of the TCP client.
+ * @param  sockfd: The socket file descriptor.
+ * @param  input: The user input.
+ * @param  buffer: The buffer to store the server response.
+ * @param  user: The user structure.
+ * @return The next state of the state machine.
+ */
 fsm_state_t tcp_auth_state(int sockfd, char *input, char *buffer, user_t user) {
     fd_set readfds;
     FD_ZERO(&readfds);
     FD_SET(STDIN_FILENO, &readfds);
     FD_SET(sockfd, &readfds);
     int maxfd = (sockfd > STDIN_FILENO) ? sockfd : STDIN_FILENO;
+    
 
     if (select(maxfd + 1, &readfds, NULL, NULL, NULL) > 0) {
         if (FD_ISSET(STDIN_FILENO, &readfds)) {
@@ -251,6 +319,7 @@ fsm_state_t tcp_auth_state(int sockfd, char *input, char *buffer, user_t user) {
             return STATE_AUTH;
         }
 
+        // Check if the server has sent a message
         if (FD_ISSET(sockfd, &readfds)) {
             if (receive_response(sockfd, buffer, MAX_LINE) <= 0)
                 return STATE_BYE;
@@ -263,7 +332,7 @@ fsm_state_t tcp_auth_state(int sockfd, char *input, char *buffer, user_t user) {
                 help_flag = false;
                 return STATE_AUTH;
             }
-
+            // Servers response
             if (strstr(buffer, "REPLY OK")) {
                 is_authenticated = true;
                 char message[256];
@@ -287,6 +356,13 @@ fsm_state_t tcp_auth_state(int sockfd, char *input, char *buffer, user_t user) {
     return STATE_AUTH;
 }
 
+/**
+ * @brief  Open state of the TCP client.
+ * @param  sockfd: The socket file descriptor.
+ * @param  input: The user input.
+ * @param  buffer: The buffer to store the server response.
+ * @return The next state of the state machine.
+ */
 fsm_state_t tcp_open_state(int sockfd, char *input, char *buffer, user_t user) {
     fd_set readfds;
     FD_ZERO(&readfds);
@@ -303,7 +379,6 @@ fsm_state_t tcp_open_state(int sockfd, char *input, char *buffer, user_t user) {
                 help_flag = false;
                 return STATE_OPEN;
             }
-
             if (strncmp(input, "BYE ", 4) == 0) {
                 send_line(sockfd, input);
                 receive_response(sockfd, buffer, MAX_LINE);
@@ -315,6 +390,7 @@ fsm_state_t tcp_open_state(int sockfd, char *input, char *buffer, user_t user) {
                 send_line(sockfd, input);
             }
         }
+
 
         if (FD_ISSET(sockfd, &readfds)) {
             if (receive_response(sockfd, buffer, MAX_LINE) > 0) {
@@ -340,6 +416,11 @@ fsm_state_t tcp_open_state(int sockfd, char *input, char *buffer, user_t user) {
     return STATE_OPEN;
 }
 
+/**
+ * @brief  Join state of the TCP client.
+ * @param  buffer: The buffer to store the server response.
+ * @return The next state of the state machine.
+ */
 fsm_state_t tcp_join_state(char *buffer) {
     if (strstr(buffer, "REPLY OK")) {
         char message[256];
@@ -358,7 +439,10 @@ fsm_state_t tcp_join_state(char *buffer) {
     return STATE_OPEN;
 }
    
-
+/**
+ * @brief  Main function for the chat client.
+ * @param  sockfd: The socket file descriptor.
+ */
 void fsm_chat(int sockfd ) {
     fsm_state_t state = STATE_START;
     char input[MAX_LINE], buffer[MAX_LINE] = {0};
@@ -398,6 +482,12 @@ void fsm_chat(int sockfd ) {
 }
 
 
+/**
+ * @brief  Parses command line arguments.
+ * @param  argc: The number of arguments.
+ * @param  argv: The array of arguments.
+ * @param  arguments: The structure to store the parsed arguments.
+ */
 void parse_arg(int argc, char *argv[], arg_t *arguments) {
     arguments->server_ip = NULL;
     arguments->server_port = 4567; 
@@ -411,6 +501,7 @@ void parse_arg(int argc, char *argv[], arg_t *arguments) {
         exit(0);
     }
 
+    // Parse command line arguments
     while ((opt = getopt_long(argc, argv, "t:s:p:", long_options, &option_index)) != -1) {
         switch (opt) {
             case 't':
@@ -436,6 +527,10 @@ void parse_arg(int argc, char *argv[], arg_t *arguments) {
 }
 
 
+/**
+ * @brief  Sends a TCP message to the server.
+ * @param  arguments: The structure containing server information.
+ */
 void send_tcp(arg_t arguments) {
     int sockfd = socket(AF_INET, SOCK_STREAM, 0);
     if (sockfd < 0) {
@@ -461,6 +556,11 @@ void send_tcp(arg_t arguments) {
     fsm_chat(sockfd);  
 }
 
+/**
+ * @brief  Resolves a hostname to an IP address.
+ * @param  host: The hostname to resolve.
+ * @return The resolved IP address as a string.
+ */
 char *resolve_host(const char *host) {
     static char ipstr[INET6_ADDRSTRLEN];
 
@@ -502,18 +602,26 @@ char *resolve_host(const char *host) {
 
 int main(int argc, char *argv[]) {
     arg_t arguments;
+    // Parse command line arguments
     parse_arg(argc, argv, &arguments);
+    // Set signal handler for SIGINT
+    signal(SIGINT, handler);
 
-    signal(SIGINT, handle_sigint);
-
+    // Resolve server IP address
     arguments.server_ip = resolve_host(arguments.server_ip);
     // printf("Resolved server IP: %s\n", arguments.server_ip);
     // printf("Server port: %d\n", arguments.server_port);
     // printf("Protocol: %s\n", arguments.protocol);
 
+
+    // Check if the protocol is TCP
     if (strcmp(arguments.protocol, "tcp") == 0) {
+        // Send TCP message to the server
         send_tcp(arguments);
-    } 
+    } else {
+        fprintf(stderr, "Unsupported protocol: %s\n", arguments.protocol);
+        exit(1);
+    }
    
     
     return 0;
