@@ -12,16 +12,22 @@
 #include <signal.h>
 #include "main.h"
 #include "tcp_send.h"
+#include "udp_send.h"
 
 int global_sockfd = -1;
 user_t *global_user_ptr = NULL;
 bool help_flag = false;
 bool is_authenticated = false;
+struct sockaddr_in udp_global_addr;
+
 
 static struct option long_options[] = {
     {"transport", required_argument, 0, 't'},
     {"server", required_argument, 0, 's'},
     {"port", required_argument, 0, 'p'},
+    {"udp_timeout", required_argument, 0, 'd'},
+    {"udp_max_numb", required_argument, 0, 'r'},
+    {"help", no_argument, 0, 'h'},
     {0, 0, 0, 0}
 };
 
@@ -30,7 +36,7 @@ static struct option long_options[] = {
  * @brief  Signal handler for SIGINT (Ctrl+C).
  *        Sends a BYE message to the server and closes the socket.
  */
-void handler(){
+void handler() {
     if (global_sockfd == -1 || global_user_ptr == NULL) {
         exit(0);
     }
@@ -38,13 +44,13 @@ void handler(){
     char bye_msg[MAX_LINE];
     snprintf(bye_msg, sizeof(bye_msg), "BYE FROM %s\r\n", global_user_ptr->disp_name);
 
+    // Отправка по TCP
     send(global_sockfd, bye_msg, strlen(bye_msg), 0);
-    shutdown(global_sockfd, SHUT_WR);  
+    shutdown(global_sockfd, SHUT_WR);
 
     char buffer[128];
     recv(global_sockfd, buffer, sizeof(buffer), 0);
     close(global_sockfd);
-
     exit(0);
 }
 
@@ -76,7 +82,7 @@ void print_server_error(const char *buffer) {
  * @brief  Prints the help message.
  */
 void print_help() {
-    printf("Usage: ./ipk25chat-client -t tcp -s server_ip [-p port]\n");
+    printf("Usage: ./ipk25chat-client -t Transport protocol used for connection -s Server IP or hostname [-p Server port] [-d UDP confirmation timeout (in milliseconds)]  [-r Maximum number of UDP retransmissions] t\n");
 }
 
 
@@ -109,7 +115,7 @@ void user_free(user_t *user) {
  * @brief  Main function for the chat client.
  * @param  sockfd: The socket file descriptor.
  */
-void fsm_chat(int sockfd ) {
+void fsm_chat(int sockfd, int is_udp, struct sockaddr_in *udp_addr , arg_t arguments) {
     fsm_state_t state = STATE_START;
     char input[MAX_LINE], buffer[MAX_LINE] = {0};
     static user_t user = {0};
@@ -121,30 +127,53 @@ void fsm_chat(int sockfd ) {
             case STATE_START: {
                 read_line("", input, sizeof(input));
                 convert_input(input, &user);
-                state = tcp_start_state(sockfd, input, buffer);
-
-                break;
-            }
-            case STATE_AUTH: {
-                state = tcp_auth_state(sockfd, input, buffer, user);
-                break;
-            }
-            case STATE_OPEN: {
-                state = tcp_open_state(sockfd, input, buffer, user);
-                break;
-            }
-            case STATE_JOIN: {
-                if (receive_response(sockfd, buffer, sizeof(buffer)) > 0) {
-                    state = tcp_join_state(buffer);
+                if (is_udp) {
+                    state = udp_start_state(sockfd, input, buffer,udp_addr, arguments);
+                } else {
+                    state = tcp_start_state(sockfd, input, buffer);
                 }
                 break;
             }
+
+            case STATE_AUTH: {
+                if (is_udp) {
+                    state = udp_auth_state(sockfd, input, buffer, user, udp_addr, arguments);
+                } else {
+                    state = tcp_auth_state(sockfd, input, buffer, user);
+                }
+                break;
+            }
+
+            case STATE_OPEN: {
+                if (is_udp) {
+                    state = udp_open_state(sockfd, input, buffer, user, udp_addr, arguments);
+                } else {
+                    state = tcp_open_state(sockfd, input, buffer, user);
+                }
+                break;
+            }
+
+            case STATE_JOIN: {
+                int success;
+                if (is_udp) {
+                    success = udp_receive_response(sockfd, buffer, udp_addr);
+                } else {
+                    success = tcp_receive_response(sockfd, buffer, sizeof(buffer));
+                }
+                if (success > 0) {
+                    state = tcp_join_state(buffer);  // можно переиспользовать
+                }
+                break;
+            }
+
             default:
                 state = STATE_BYE;
-                close(sockfd); 
+                
                 break;
         }
     }
+    close(sockfd);
+    exit(0);
 }
 
 
@@ -157,18 +186,20 @@ void fsm_chat(int sockfd ) {
 void parse_arg(int argc, char *argv[], arg_t *arguments) {
     arguments->server_ip = NULL;
     arguments->server_port = 4567; 
+    arguments->udp_timeout = 250; // default timeout
+    arguments->udp_max_numb = 3; // default max number
     arguments->protocol = NULL;
 
     int opt;
     int option_index = 0;
 
-    if (argc == 1 || (argc == 2 && (strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0))) {
-        print_help();
-        exit(0);
-    }
+    // if (argc == 1 || (argc == 2 && (strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0))) {
+    //     print_help();
+    //     exit(0);
+    // }
 
     // Parse command line arguments
-    while ((opt = getopt_long(argc, argv, "t:s:p:", long_options, &option_index)) != -1) {
+    while ((opt = getopt_long(argc, argv, "t:s:p:d:r:", long_options, &option_index)) != -1) {
         switch (opt) {
             case 't':
                 arguments->protocol = strdup(optarg);
@@ -178,6 +209,12 @@ void parse_arg(int argc, char *argv[], arg_t *arguments) {
                 break;
             case 'p':
                 arguments->server_port = atoi(optarg);
+                break;
+            case 'd': // UDP timeout
+                arguments->udp_timeout = atoi(optarg);
+                break;
+            case 'r': // UDP max number
+                arguments->udp_max_numb = atoi(optarg);
                 break;
             default:
                 print_help();
@@ -250,14 +287,20 @@ int main(int argc, char *argv[]) {
     // printf("Resolved server IP: %s\n", arguments.server_ip);
     // printf("Server port: %d\n", arguments.server_port);
     // printf("Protocol: %s\n", arguments.protocol);
+    // printf("UDP timeout: %d\n", arguments.udp_timeout);
+    // printf("UDP max number: %d\n", arguments.udp_max_numb);
 
 
     // Check if the protocol is TCP
     if (strcmp(arguments.protocol, "tcp") == 0) {
         // Send TCP message to the server
         send_tcp(arguments);
+    } else if (strcmp(arguments.protocol, "udp") == 0) {
+        // Send UDP message to the server
+        send_udp(arguments);
     } else {
-        fprintf(stderr, "Unsupported protocol: %s\n", arguments.protocol);
+        fprintf(stderr, "Invalid protocol: %s\n", arguments.protocol);
+        print_help();
         exit(1);
     }
    

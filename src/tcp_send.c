@@ -3,14 +3,13 @@
 #include "tcp_send.h"
 
 
-
 /**
  * @brief  Reads a line from stdin with a prompt.
  * @param  prompt: The prompt to display.
  * @param  buffer: The buffer to store the input.
  * @param  size: The size of the buffer.
  */
-void read_line(const char *prompt, char *buffer, size_t size) {
+void read_line(const char *prompt, char *buffer, int size) {
     printf("%s", prompt);
     if (fgets(buffer, size, stdin) != NULL) {
         buffer[strcspn(buffer, "\n")] = '\0';
@@ -37,11 +36,11 @@ void send_line(int sockfd, const char *line) {
  * @param  size: The size of the buffer.
  * @return The number of bytes received, or -1 on error.
  */
-int receive_response(int sockfd, char *buffer, size_t size) {
-    size_t total = 0;
+int tcp_receive_response(int sockfd, char *buffer, int size) {
+    int total = 0;
     char ch;
     while (total < size - 1) {
-        ssize_t bytes = recv(sockfd, &ch, 1, 0);
+        int bytes = recv(sockfd, &ch, 1, 0);
         if (bytes <= 0) {
             return -1; 
         }
@@ -191,7 +190,7 @@ fsm_state_t tcp_start_state(int sockfd , char *input, char *buffer) {
         return STATE_AUTH;
     } else if (strncmp(input, "BYE FROM", 8) == 0) {
         send_line(sockfd, input);
-        receive_response(sockfd, buffer, sizeof(buffer));
+        tcp_receive_response(sockfd, buffer, sizeof(buffer));
         return STATE_BYE;
     }  
     return STATE_START;
@@ -225,7 +224,7 @@ fsm_state_t tcp_auth_state(int sockfd, char *input, char *buffer, user_t user) {
 
         // Check if the server has sent a message
         if (FD_ISSET(sockfd, &readfds)) {
-            if (receive_response(sockfd, buffer, MAX_LINE) <= 0)
+            if (tcp_receive_response(sockfd, buffer, MAX_LINE) <= 0)
                 return STATE_BYE;
 
             if (strstr(buffer, "BYE")) {
@@ -243,8 +242,6 @@ fsm_state_t tcp_auth_state(int sockfd, char *input, char *buffer, user_t user) {
                 sscanf(buffer, "REPLY OK IS %[^\r\n]", message);
                 printf("Action Success: %s\n", message);
 
-                free(user.disp_name);
-                user.disp_name = strdup("c");
                 return STATE_OPEN;
             } 
             else if (strstr(buffer, "REPLY NOK")) {
@@ -285,7 +282,7 @@ fsm_state_t tcp_open_state(int sockfd, char *input, char *buffer, user_t user) {
             }
             if (strncmp(input, "BYE ", 4) == 0) {
                 send_line(sockfd, input);
-                receive_response(sockfd, buffer, MAX_LINE);
+                tcp_receive_response(sockfd, buffer, MAX_LINE);
                 return STATE_BYE;
             } else if (strncmp(input, "JOIN ", 5) == 0) {
                 send_line(sockfd, input);
@@ -297,7 +294,7 @@ fsm_state_t tcp_open_state(int sockfd, char *input, char *buffer, user_t user) {
 
 
         if (FD_ISSET(sockfd, &readfds)) {
-            if (receive_response(sockfd, buffer, MAX_LINE) > 0) {
+            if (tcp_receive_response(sockfd, buffer, MAX_LINE) > 0) {
                 if (strncmp(buffer, "ERR FROM ", 9) == 0 || strstr(buffer, "REPLY NOK")) {
                     print_server_error(buffer);
                     return STATE_OPEN;
@@ -375,5 +372,5 @@ void send_tcp(arg_t arguments) {
         exit(1);
     }
 
-    fsm_chat(sockfd);  
+    fsm_chat(sockfd, 0 , NULL, arguments);  
 }

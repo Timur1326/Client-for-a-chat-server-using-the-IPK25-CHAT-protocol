@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 
+
 // тип user_t должен быть объявлен до использования
 typedef struct {
     char *login;
@@ -21,7 +22,9 @@ extern bool is_authenticated;
 typedef struct {
     char *server_ip;      
     int server_port;      
-    char *protocol;       
+    char *protocol;  
+    uint16_t udp_timeout;
+    uint8_t udp_max_numb;     
 } arg_t;
 
 typedef enum {
@@ -33,13 +36,21 @@ typedef enum {
 } fsm_state_t;
 
 // функции
-void handle();
+void handler();
 void print_server_error(const char *buffer);
 void print_help(void);
 void user_help(void);
 void user_free(user_t *user);
-void fsm_chat(int sockfd);
+void fsm_chat(int sockfd , int is_udp, struct sockaddr_in *udp_addr, arg_t arguments);
 void parse_arg(int argc, char *argv[], arg_t *arguments);
 char *resolve_host(const char *host);
+
+
+extern int global_sockfd;
+extern user_t *global_user_ptr;
+extern bool help_flag;
+extern bool is_authenticated;
+extern int is_udp_mode;
+extern struct sockaddr_in udp_global_addr;
 
 #endif

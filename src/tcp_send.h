@@ -13,9 +13,9 @@
 
 
 
-void read_line(const char *prompt, char *buffer, size_t size);
+void read_line(const char *prompt, char *buffer, int size);
 void send_line(int sockfd, const char *line);
-int receive_response(int sockfd, char *buffer, size_t size);
+int tcp_receive_response(int sockfd, char *buffer, int size);
 void convert_input(char *input, user_t *user);
 fsm_state_t tcp_start_state(int sockfd, char *input, char *buffer);
 fsm_state_t tcp_auth_state(int sockfd, char *input, char *buffer, user_t user);
