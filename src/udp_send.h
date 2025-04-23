@@ -15,8 +15,8 @@ int reply_udp(char *buffer, int received_len, uint16_t *ref_id_out, const char *
 int udp_receive_response(int sockfd, char *buffer, struct sockaddr_in *addr);
 int make_udp_msg(uint8_t type, const user_t *user, const char *msg, char *buffer);
 fsm_state_t udp_start_state(int sockfd, char *input, char *buffer, struct sockaddr_in *addr, arg_t arguments);
-fsm_state_t udp_auth_state(int sockfd, char *input, char *buffer, user_t user, struct sockaddr_in *addr, arg_t args);
-fsm_state_t udp_open_state(int sockfd, char *input, char *buffer, user_t user, struct sockaddr_in *addr, arg_t args);
+fsm_state_t udp_auth_state(int sockfd, char *input, char *buffer, user_t *user, struct sockaddr_in *addr, arg_t args);
+fsm_state_t udp_open_state(int sockfd, char *input, char *buffer, user_t *user, struct sockaddr_in *addr, arg_t args);
 fsm_state_t udp_join_state(char *buffer);
 void send_udp(arg_t arguments);
 

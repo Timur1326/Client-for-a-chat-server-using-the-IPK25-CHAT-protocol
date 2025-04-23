@@ -18,6 +18,7 @@ int last_msg_len = 0;
  */
 bool ignore_duplicate(uint16_t msg_id, const char *msg) {
     int len = strlen(msg);
+    // Check if the message is a duplicate
     if (msg_id == last_msg && len == last_msg_len && strncmp(msg, last_content, len) == 0) {
         return true;
     }
@@ -27,6 +28,7 @@ bool ignore_duplicate(uint16_t msg_id, const char *msg) {
     memcpy(last_content, msg, len);
     last_content[len] = '\0';
 
+    // Return false if the message is not a duplicate
     return false;
 }
 
@@ -41,10 +43,12 @@ bool ignore_duplicate(uint16_t msg_id, const char *msg) {
  * @return true if the message was sent successfully, false otherwise.
  */
 bool udp_send(int sockfd, const char *data, int len, struct sockaddr_in *addr, uint16_t msg_id, arg_t *args) {
+    // Send the data
     for (int attempt = 1; attempt <= args->udp_max_numb; attempt++) {
         sendto(sockfd, data, len, 0, (struct sockaddr *)addr, sizeof(*addr));
 
         fd_set readfds;
+        // Set timeout for receiving confirmation
         struct timeval timeout;
         timeout.tv_sec = args->udp_timeout / 1000;
         timeout.tv_usec = (args->udp_timeout % 1000) * 1000;
@@ -52,12 +56,16 @@ bool udp_send(int sockfd, const char *data, int len, struct sockaddr_in *addr, u
         FD_ZERO(&readfds);
         FD_SET(sockfd, &readfds);
 
+        // Wait for confirmation or timeout
         if (select(sockfd + 1, &readfds, NULL, NULL, &timeout) > 0 && FD_ISSET(sockfd, &readfds)) {
             char temp_buf[MAX_LINE];
             memset(temp_buf, 0, sizeof(temp_buf));
+            // Receive confirmation
             int received = recvfrom(sockfd, temp_buf, sizeof(temp_buf), 0, NULL, NULL);
+            // Check if the confirmation is valid and confirm
             if (received >= 3 && temp_buf[0] == 0x00) {
                 uint16_t confirm_id = (temp_buf[1] << 8) | temp_buf[2];
+                // Check if the confirmation the sent message
                 if (confirm_id == msg_id) {
                     return true;
                 }
@@ -82,7 +90,7 @@ bool udp_send(int sockfd, const char *data, int len, struct sockaddr_in *addr, u
 bool udp_send_line(int sockfd, const char *input, user_t *user, char *buffer, struct sockaddr_in *addr, arg_t *args) {
     uint8_t type;
     char *msg = NULL;
-
+    // Set the message type based on the input
     if (strncmp(input, "AUTH ", 5) == 0) {
         type = 0x02;
     }
@@ -100,9 +108,12 @@ bool udp_send_line(int sockfd, const char *input, user_t *user, char *buffer, st
     else { 
         return false;
     }
+    // Create the message
     int len = make_udp_msg(type, user, msg, buffer);
 
     uint16_t msg_id = current_msg_id - 1;
+
+    // Check if the message was created successfully and send it
     return udp_send(sockfd, buffer, len, addr, msg_id, args);
 }
 
@@ -115,6 +126,7 @@ bool udp_send_line(int sockfd, const char *input, user_t *user, char *buffer, st
  * @return The result of the reply.
  */
 int reply_udp(char *buffer, int received_len, uint16_t *ref_id_out, const char **msg_out) {
+    // Check if the buffer is valid
     if (received_len < 7 || buffer[0] != 0x01)
         return -1;
 
@@ -138,11 +150,14 @@ int reply_udp(char *buffer, int received_len, uint16_t *ref_id_out, const char *
  * @return The number of bytes received, or -1 on error.
  */
 int udp_receive_response(int sockfd, char *buffer, struct sockaddr_in *addr) {
+    // Clear the buffer
     memset(buffer, 0, MAX_LINE);
     struct sockaddr_in send_addr;
     socklen_t addr_len = sizeof(send_addr);
+    // Receive data from the server
     int received = recvfrom(sockfd, buffer, MAX_LINE - 1, 0,(struct sockaddr *)&send_addr, &addr_len);
 
+    // Check if the received data is valid
     if (received >= 0 && received < MAX_LINE)
         buffer[received] = '\0';
     else
@@ -156,7 +171,8 @@ int udp_receive_response(int sockfd, char *buffer, struct sockaddr_in *addr) {
 
     uint16_t msg_id = ((uint8_t)buffer[1] << 8) | (uint8_t)buffer[2];
 
-    if (type == 0x01 && received >= 7) {  // REPLY
+    // Replt
+    if (type == 0x01 && received >= 7) {  
         uint16_t ref_id;
         const char *msg;
         int result = reply_udp(buffer, received, &ref_id, &msg);
@@ -173,7 +189,8 @@ int udp_receive_response(int sockfd, char *buffer, struct sockaddr_in *addr) {
         } 
         return received;
     }
-     else if (type == 0xFE && received >= 4) {  // ERR
+    // Error
+     else if (type == 0xFE && received >= 4) {  
         const char *name = buffer + 3;
         const char *msg = name + strlen(name) + 1;
 
@@ -187,7 +204,9 @@ int udp_receive_response(int sockfd, char *buffer, struct sockaddr_in *addr) {
         sendto(sockfd, confirm, 3, 0, (struct sockaddr *)&send_addr, addr_len);
         return received;
 
-    } else if (type == 0x04 && received > 4) {  // MSG
+    }
+    // Message 
+    else if (type == 0x04 && received > 4) {  
         const char *disp_name = buffer + 3;
         const char *msg = disp_name + strlen(disp_name) + 1;
 
@@ -203,12 +222,15 @@ int udp_receive_response(int sockfd, char *buffer, struct sockaddr_in *addr) {
             return received;
         }
 
-    } else if (type == 0xFF && received >= 4) {  // BYE
+    }
+    // Bye 
+    else if (type == 0xFF && received >= 4) {  
         sendto(sockfd, confirm, 3, 0, (struct sockaddr *)&send_addr, addr_len);
         memcpy(buffer, "BYE", 4);
         return received;
     }  
-    else if (type == 0xFD && received >= 3) {  // PING
+    // Ping
+    else if (type == 0xFD && received >= 3) {  
         sendto(sockfd, confirm, 3, 0, (struct sockaddr *)&send_addr, addr_len);
         return received;
 
@@ -228,14 +250,14 @@ int udp_receive_response(int sockfd, char *buffer, struct sockaddr_in *addr) {
  */
 int make_udp_msg(uint8_t type, const user_t *user, const char *msg, char *buffer) {
     int offset = 0;
-
     buffer[offset++] = type;
     uint16_t net_id = htons(current_msg_id++);
     memcpy(buffer + offset, &net_id, 2);
     offset += 2;
     
     switch (type) {
-        case 0x02: { // AUTH
+        // Auth
+        case 0x02: { 
             memcpy(buffer + offset, user->login, strlen(user->login) + 1); 
             offset += strlen(user->login)+ 1;
             memcpy(buffer + offset, user->disp_name, strlen(user->disp_name) + 1); 
@@ -244,21 +266,26 @@ int make_udp_msg(uint8_t type, const user_t *user, const char *msg, char *buffer
             offset += strlen(user->password) + 1;
             break;
         }
-        case 0x03: { // JOIN
+        // Join
+        case 0x03: { 
             memcpy(buffer + offset, user->channel, strlen(user->channel) + 1); 
             offset += strlen(user->channel) + 1;
             memcpy(buffer + offset, user->disp_name, strlen(user->disp_name) + 1);
             offset += strlen(user->disp_name) + 1;
             break;
         }
-        case 0x04: { // MSG
+        // Message
+        case 0x04: { 
+            // printf("Sending message '%s'\n", user->disp_name);
+
             memcpy(buffer + offset, user->disp_name, strlen(user->disp_name) + 1); 
             offset += strlen(user->disp_name) + 1;
             memcpy(buffer + offset, msg, strlen(msg) + 1); 
             offset += strlen(msg) + 1;
             break;
         }
-        case 0xFF: { // BYE
+        // Bye
+        case 0xFF: { 
             memcpy(buffer + offset, user->disp_name, strlen(user->disp_name) + 1); 
             offset += strlen(user->disp_name) + 1;
             break;
@@ -280,11 +307,13 @@ int make_udp_msg(uint8_t type, const user_t *user, const char *msg, char *buffer
  * @return The next state of the state machine.
  */
 fsm_state_t udp_start_state(int sockfd, char *input, char *buffer, struct sockaddr_in *addr, arg_t arguments) {
-    
+    // Check help flag
     if (help_flag) {
         help_flag = false;
         return STATE_START;
     }
+    
+    // Authenticate the user
     if (udp_send_line(sockfd, input, global_user_ptr, buffer, addr, &arguments)) {
 
         if (strncmp(input, "AUTH ", 5) == 0) {
@@ -307,26 +336,28 @@ fsm_state_t udp_start_state(int sockfd, char *input, char *buffer, struct sockad
  * @param  args: The arguments structure.
  * @return The next state of the state machine.
  */
-fsm_state_t udp_auth_state(int sockfd, char *input, char *buffer, user_t user, struct sockaddr_in *addr, arg_t args) {
+fsm_state_t udp_auth_state(int sockfd, char *input, char *buffer, user_t *user, struct sockaddr_in *addr, arg_t args) {
     fd_set readfds;
     FD_ZERO(&readfds);
     FD_SET(STDIN_FILENO, &readfds);
     FD_SET(sockfd, &readfds);
     int maxfd = (sockfd > STDIN_FILENO) ? sockfd : STDIN_FILENO;
 
+    // Wait for user input or server response
     if (select(maxfd + 1, &readfds, NULL, NULL, NULL) > 0) {
         if (FD_ISSET(STDIN_FILENO, &readfds)) {
             read_line("", input, MAX_LINE);
-            convert_input(input, &user);
+            convert_input(input, user);
             if (input[0] == '\0') 
                 return STATE_AUTH;
-            if (!udp_send_line(sockfd, input, &user, buffer, addr, &args)) {
+            if (!udp_send_line(sockfd, input, user, buffer, addr, &args)) {
                 fprintf(stderr, "ERROR: Failed to send UDP line.\n");
                 return STATE_BYE;
             }
             return STATE_AUTH;
         }
 
+        // Check if the server has sent a message
         if (FD_ISSET(sockfd, &readfds)) {
             int bytes = udp_receive_response(sockfd, buffer, addr);
             if (bytes <= 0) 
@@ -367,24 +398,24 @@ fsm_state_t udp_auth_state(int sockfd, char *input, char *buffer, user_t user, s
  * @param  args: The arguments structure.
  * @return The next state of the state machine.
  */
-fsm_state_t udp_open_state(int sockfd, char *input, char *buffer, user_t user, struct sockaddr_in *addr, arg_t args) {
+fsm_state_t udp_open_state(int sockfd, char *input, char *buffer, user_t *user, struct sockaddr_in *addr, arg_t args) {
     fd_set readfds;
     FD_ZERO(&readfds);
     FD_SET(STDIN_FILENO, &readfds);
     FD_SET(sockfd, &readfds);
     int maxfd = (sockfd > STDIN_FILENO) ? sockfd : STDIN_FILENO;
 
+    // Wait for user input or server response
     if (select(maxfd + 1, &readfds, NULL, NULL, NULL) > 0) {
         if (FD_ISSET(STDIN_FILENO, &readfds)) {
             read_line("", input, MAX_LINE);
-            convert_input(input, &user);
+            convert_input(input, user);
 
             if (help_flag || input[0] == '\0') {
                 help_flag = false;
                 return STATE_OPEN;
             }
-
-            if (!udp_send_line(sockfd, input, &user, buffer, addr, &args)) {
+            if (!udp_send_line(sockfd, input, user, buffer, addr, &args)) {
                 fprintf(stderr, "ERROR: Failed to send.\n");
                 return STATE_BYE;
             }
@@ -397,7 +428,9 @@ fsm_state_t udp_open_state(int sockfd, char *input, char *buffer, user_t user, s
             return STATE_OPEN;
         }
 
+        // Check if the server has sent a message
         if (FD_ISSET(sockfd, &readfds)) {
+            // Receive the server response
             int bytes = udp_receive_response(sockfd, buffer, addr);
             if (bytes > 0) {
                 if (strncmp(buffer, "ERR FROM ", 9) == 0 || strstr(buffer, "REPLY NOK")) {
@@ -451,6 +484,7 @@ fsm_state_t udp_join_state(char *buffer) {
  * @param  arguments: The arguments structure.
  */
 void send_udp(arg_t arguments) {
+    // Create UDP socket
     int sockfd = socket(AF_INET, SOCK_DGRAM, 0);
     if (sockfd < 0) {
         perror("socket");

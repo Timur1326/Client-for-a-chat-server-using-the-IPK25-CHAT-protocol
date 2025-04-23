@@ -43,12 +43,14 @@ void handler() {
 
     char bye_msg[MAX_LINE];
     snprintf(bye_msg, sizeof(bye_msg), "BYE FROM %s\r\n", global_user_ptr->disp_name);
-
-    // Отправка по TCP
+    // Send the BYE message to the server
     send(global_sockfd, bye_msg, strlen(bye_msg), 0);
+    // Wait for the server response
     shutdown(global_sockfd, SHUT_WR);
 
     char buffer[128];
+
+    // Receive the server response
     recv(global_sockfd, buffer, sizeof(buffer), 0);
     close(global_sockfd);
     exit(0);
@@ -59,6 +61,7 @@ void handler() {
  * @param  buffer: The buffer containing the server response.
  */
 void print_server_error(const char *buffer) {
+    // Check for error messages
     if (strncmp(buffer, "ERR FROM ", 9) == 0) {
         char from[128], message[256];
         if (sscanf(buffer, "ERR FROM %127s IS %[^\r\n]", from, message) == 2) {
@@ -66,10 +69,12 @@ void print_server_error(const char *buffer) {
         } else {
             printf("%s\n", buffer); 
         }
-    } else if (strncmp(buffer, "REPLY NOK IS ", 13) == 0) {
+    } 
+    else if (strncmp(buffer, "REPLY NOK IS ", 13) == 0) {
         const char *msg = buffer + 13;
         printf("Action Failure: %s\n", msg);
-    } else if (strstr(buffer, "REPLY NOK") != NULL) {
+    } 
+    else if (strstr(buffer, "REPLY NOK") != NULL) {
         printf("Action Failure: NOK\n");
     }
 }
@@ -122,10 +127,13 @@ void fsm_chat(int sockfd, int is_udp, struct sockaddr_in *udp_addr , arg_t argum
     global_sockfd = sockfd;
     global_user_ptr = &user;
 
+    // Cycle through states
     while (state != STATE_BYE) {
         switch (state) {
             case STATE_START: {
+                // Read user input
                 read_line("", input, sizeof(input));
+                // Convert input to user structure
                 convert_input(input, &user);
                 if (is_udp) {
                     state = udp_start_state(sockfd, input, buffer,udp_addr, arguments);
@@ -134,10 +142,10 @@ void fsm_chat(int sockfd, int is_udp, struct sockaddr_in *udp_addr , arg_t argum
                 }
                 break;
             }
-
+            
             case STATE_AUTH: {
                 if (is_udp) {
-                    state = udp_auth_state(sockfd, input, buffer, user, udp_addr, arguments);
+                    state = udp_auth_state(sockfd, input, buffer, &user, udp_addr, arguments);
                 } else {
                     state = tcp_auth_state(sockfd, input, buffer, user);
                 }
@@ -146,7 +154,7 @@ void fsm_chat(int sockfd, int is_udp, struct sockaddr_in *udp_addr , arg_t argum
 
             case STATE_OPEN: {
                 if (is_udp) {
-                    state = udp_open_state(sockfd, input, buffer, user, udp_addr, arguments);
+                    state = udp_open_state(sockfd, input, buffer, &user, udp_addr, arguments);
                 } else {
                     state = tcp_open_state(sockfd, input, buffer, user);
                 }
@@ -154,14 +162,14 @@ void fsm_chat(int sockfd, int is_udp, struct sockaddr_in *udp_addr , arg_t argum
             }
 
             case STATE_JOIN: {
-                int success;
+                int recieived;
                 if (is_udp) {
-                    success = udp_receive_response(sockfd, buffer, udp_addr);
+                    recieived = udp_receive_response(sockfd, buffer, udp_addr);
                 } else {
-                    success = tcp_receive_response(sockfd, buffer, sizeof(buffer));
+                    recieived = tcp_receive_response(sockfd, buffer, sizeof(buffer));
                 }
-                if (success > 0) {
-                    state = tcp_join_state(buffer);  // можно переиспользовать
+                if (recieived > 0) {
+                    state = tcp_join_state(buffer); 
                 }
                 break;
             }
@@ -186,17 +194,17 @@ void fsm_chat(int sockfd, int is_udp, struct sockaddr_in *udp_addr , arg_t argum
 void parse_arg(int argc, char *argv[], arg_t *arguments) {
     arguments->server_ip = NULL;
     arguments->server_port = 4567; 
-    arguments->udp_timeout = 250; // default timeout
-    arguments->udp_max_numb = 3; // default max number
+    arguments->udp_timeout = 250; 
+    arguments->udp_max_numb = 3; 
     arguments->protocol = NULL;
 
     int opt;
     int option_index = 0;
 
-    // if (argc == 1 || (argc == 2 && (strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0))) {
-    //     print_help();
-    //     exit(0);
-    // }
+    if (argc == 1 || (argc == 2 && (strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0))) {
+        print_help();
+        exit(0);
+    }
 
     // Parse command line arguments
     while ((opt = getopt_long(argc, argv, "t:s:p:d:r:", long_options, &option_index)) != -1) {

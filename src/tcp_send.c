@@ -185,6 +185,7 @@ fsm_state_t tcp_start_state(int sockfd , char *input, char *buffer) {
         help_flag = false;
         return STATE_START;
     }
+    // Authenticate the user
     if (strncmp(input, "AUTH ", 5) == 0) {
         send_line(sockfd, input);
         return STATE_AUTH;
@@ -211,7 +212,7 @@ fsm_state_t tcp_auth_state(int sockfd, char *input, char *buffer, user_t user) {
     FD_SET(sockfd, &readfds);
     int maxfd = (sockfd > STDIN_FILENO) ? sockfd : STDIN_FILENO;
     
-
+    // Wait for user input or server response
     if (select(maxfd + 1, &readfds, NULL, NULL, NULL) > 0) {
         if (FD_ISSET(STDIN_FILENO, &readfds)) {
             read_line("", input, MAX_LINE);
@@ -271,6 +272,7 @@ fsm_state_t tcp_open_state(int sockfd, char *input, char *buffer, user_t user) {
     FD_SET(sockfd, &readfds);
     int maxfd = (sockfd > STDIN_FILENO) ? sockfd : STDIN_FILENO;
 
+    // Wait for user input or server response
     if (select(maxfd + 1, &readfds, NULL, NULL, NULL) > 0) {
         if (FD_ISSET(STDIN_FILENO, &readfds)) {
             read_line("", input, MAX_LINE);
@@ -292,7 +294,7 @@ fsm_state_t tcp_open_state(int sockfd, char *input, char *buffer, user_t user) {
             }
         }
 
-
+        // Check if the server has sent a message
         if (FD_ISSET(sockfd, &readfds)) {
             if (tcp_receive_response(sockfd, buffer, MAX_LINE) > 0) {
                 if (strncmp(buffer, "ERR FROM ", 9) == 0 || strstr(buffer, "REPLY NOK")) {
@@ -356,7 +358,7 @@ void send_tcp(arg_t arguments) {
         perror("socket");
         exit(1);
     }
-
+    // Set socket options
     struct sockaddr_in server_addr;
     memset(&server_addr, 0, sizeof(server_addr));
     server_addr.sin_family = AF_INET;
