@@ -5,16 +5,7 @@
 
 ## Introduction
 
-This project's task is to design and implement a client application that can communicate with a remote server using the IPK25-CHAT protocol. I have only implemented the TCP variant. 
-
-## Theory
-The Transmission Control Protocol (TCP) is one of the main protocols of the Internet protocol suite. It originated in the initial network implementation in which it complemented the Internet Protocol (IP). Therefore, the entire suite is commonly referred to as TCP/IP. TCP provides reliable, ordered, and error-checked delivery of a stream of octets (bytes) between applications running on hosts communicating via an IP network. Major internet applications such as the World Wide Web, email, remote administration, and file transfer rely on TCP, which is part of the transport layer of the TCP/IP suite. 
-
-Key features of TCP include:
-- **Reliable delivery**: Ensures that data is delivered without errors and in the correct order.
-- **Flow control**: Prevents the sender from overwhelming the receiver with too much data at once.
-- **Congestion control**: Adjusts data transmission based on the current network capacity.
-
+This project's task is to design and implement a client application that can communicate with a remote server using the IPK25-CHAT protocol. The protocol has two variants - each built on a different transport protocol(TCP/UDP).
 
 ## User Manual
 
@@ -28,9 +19,11 @@ The client application supports the following command-line parameters at launch:
 
 | Parameter | Required | Description                             |
 |-----------|----------|-----------------------------------------|
-| `-t`      | Yes      | Transport protocol (must be `tcp`)      |
+| `-t`      | Yes      | Transport protocol     |
 | `-s`      | Yes      | IP address or hostname of the server    |
 | `-p`      | No       | Server port number (default: `4567`)    |
+| `-d`      | No       | UDP confirmation timeout (default: `250 ms`)    |
+| `-r`      | No       | Maximum number of UDP retransmissions (default: `3`)    |
 ---
 
 ## Supported Client Commands
@@ -49,18 +42,19 @@ After starting the client and authenticating, the following commands can be used
 
 ## Implementation
 
-The client is implemented using the **TCP** and follows a finite state machine. Below are the key components and workflow of the application:
+ The chat client runs the IPK25-CHAT protocol based on **UDP** and **TCP**. 
 
 ### Argument Parsing
 First the program parses the arguments that include :
-- transport protocol (only TCP is supported),
-- server address,
-- and port (default is 4567).
+- Transport protocol used for connection,
+- Server IP or hostname,
+- Server port (default is 4567).
+- UDP confirmation timeout (in milliseconds)
+- Maximum number of UDP retransmissions
 
 ### TCP Connection 
-Then the connection to the server is made using TCP
 
-### Finite State Machine
+#### Finite State Machine
 States: 
 - `STATE_START`: The initial `/auth` command is expected from the user.
 - `STATE_AUTH`: The client is waiting for a response from the server `Reply OK` or `Reply NOK`. If ok goes to open state , else stay here in auth.
@@ -68,51 +62,105 @@ States:
 - `STATE_JOIN`: Switching between channels goes to open state if successful.
 - `STATE_BYE`: Ending the user's work with the server.
 
-### Command Convert
+#### Command Convert
 User inputs are interpreted and transformed into valid protocol messages using `convert_input()`:
 - `/auth login secret displayname` → `AUTH login AS displayname USING secret`
 - `/join channel` → `JOIN channel AS displayname`
 - `/rename newdisplayname` → Changes display name locally
 - Any other message is sent as `MSG FROM displaynaeme IS message`
 
-### Comunication From Server
+#### Comunication From Server
 The client sends and receives messages using `send()` and `recv()` functions. Each message is expected to end with `\r\n`. 
 
+### UDP Connection 
+
+
+ Unlike TCP, UDP does not establish connections. Instead, the client sends messages directly to the specified server IP and port. Since UDP does not guarantee delivery, implemented:
+
+ - Confrmation mechanism (CONFIRM) .
+ - Repeatedly send messages if there is no acknowledgement .
+  
+#### Finite State Machine 
+
+ The states are the same as in TCP
+
+
+ #### Confirmations 
+
+ Each incoming message from the server (except CONFIRM) is acknowledged with a response
+
+-  The client sends an acknowledgement for each message received
+-   If no acknowledgement is received - the server can repeat the message
+-   Repeats "-r" times (r is Maximum number of UDP retransmissions)
+-    The client ignores duplicates
 
 ## Testing
 
-### 1. Authentication
-The first screenshot shows successful authentication the second one is incorrect
+<!-- #### 1. Authentication -->
 
-![](./images/auth.png)
+### UDP
+
+This example demonstrates a typical session using the UDP-based client, including authentication, channel switching, renaming, messaging, and exiting the chat.
+
+$./ipk25chat-client -t udp -s anton5.fit.vutbr.cz
+
+#### Authentication
+
+##### Invalid attempt:
+
+`/auth login secret dname` 
+
+- Action Failure: Authentication failed - Provided user secret is not valid.
+
+##### Valid attempt:
+
+`/auth xnurtd00 0974f052-60af-4e98-8380-3a3ebf76cbef testname`
+- Action Success: Authentication successful.
+- Server: testname has joined `discord.general` via UDP.
+
+#### Channel Switch:
+
+`/join discord.ahoj`
+- Action Success: Channel discord.ahoj successfully joined.
+- Server: testname has switched from `discord.general` to `discord.ahoj`.
+- Server: testname has joined `discord.ahoj` via UDP.
 
 
-![](./images/auth_error.png)
+#### Messaging and Rename
 
-### 2. Join
+##### Message send:
 
-This test checks the switching between channels.
+- hello it is test message
 
-![](./images/join.png)
+##### Rename :
 
-### 3. Message 
+- `/rename renametest`
 
-Here you can see that the user's message is displayed correctly on the server.
 
-![](./images/message.png)
+##### Message send:
+- it is rename test message
 
-### 4. Rename 
-In this test you can see that the display nickname of the user changes correctly.
 
-![](./images/rename.png)
+Screenshot from the discord channel proves that it works correctly
 
-![](./images/rename_dis.png)
+![](/IPK_Second/images/message.png)
+
+
+### TCP 
+
+
+The same tests were performed for the TCP version. The screenshots below show that the TCP version of the client works correctly.
+
+![](/IPK_Second/images/terminal_tcp.png)
+
+![](/IPK_Second/images/message_tcp.png)
+
 
 Also, in addition to the above tests, all possible error scenarios were tested.
 
 ## Summary
 
-Based on the above tests, we can conclude that the implemented TCP-based client works correctly in accordance with the IPK25-CHAT protocol specification. The program successfully processes:
+Based on the above tests, we can conclude that the implemented TCP and UDP based client works correctly in accordance with the IPK25-CHAT protocol specification. The program successfully processes:
 
 - Authentication and restricts actions of unauthenticated users  
 - Channel switching with correct processing of server responses  
@@ -122,11 +170,16 @@ Based on the above tests, we can conclude that the implemented TCP-based client 
 
 ## Bibliography:  
 
-[RFC 793 - Transmission Control Protocol](https://datatracker.ietf.org/doc/html/rfc793)
+- RFC 793 - Transmission Control Protocol
+    - https://datatracker.ietf.org/doc/html/rfc793
 
-[Wikipedia - Transmission Control Protocol](https://en.wikipedia.org/wiki/Transmission_Control_Protocol)
+- Wikipedia - Transmission Control Protocol
+  - https://en.wikipedia.org/wiki/Transmission_Control_Protocol
 
-[TCP and UDP theory on Habr](https://habr.com/ru/articles/711578/)
+- TCP and UDP theory on Habr
+    - https://habr.com/ru/articles/711578/
+    - https://habr.com/ru/companies/ruvds/articles/759988/
 
-[Signal Handling in C](https://stackoverflow.com/questions/2485028/signal-handling-in-c)
+- Signal Handling in C
+    - https://stackoverflow.com/questions/2485028/signal-handling-in-c)
 
